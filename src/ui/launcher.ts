@@ -416,6 +416,17 @@ Results will appear here as you type.
 /* ── Browser Opener ────────────────────────────────────────── */
 
 function openBrowser(url: string): void {
+  if (
+    process.env.DOCMD_CONTAINER === 'true' ||
+    process.env.DOCMD_TEST === 'true' ||
+    process.env.DOCMD_TEST === '1' ||
+    process.env.DOCMD_NO_OPEN === 'true' ||
+    process.env.DOCMD_NO_OPEN === '1' ||
+    process.env.NODE_ENV === 'test' ||
+    process.env.CI === 'true'
+  ) {
+    return;
+  }
   try {
     const cmd = process.platform === 'darwin' ? 'open'
       : process.platform === 'win32' ? 'start'
