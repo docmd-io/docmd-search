@@ -15,77 +15,74 @@
 /**
  * Git-Aware Incremental Indexing.
  *
- * Detects changed files using git when available (fastest).
- * Falls back to mtime + size check when git is unavailable.
- *
- * Benefits:
- * - Faster change detection (git status is instant)
- * - More reliable than mtime (handles git operations better)
- * - Works seamlessly with existing incremental indexing
+ * Combines `git -c core.quotepath=false status --porcelain -z` (for instant
+ * working-tree awareness including Unicode & renamed paths) with batched
+ * parallel `stat` checks against manifest `mtime` + `size` (catching committed
+ * or pulled changes cleanly).
  */
 
 import { stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+const STAT_BATCH_SIZE = 64;
 
 /**
  * Check if a directory is a git repository.
  */
 export async function isGitRepo(dir: string): Promise<boolean> {
-  const gitDir = join(dir, '.git');
-  return existsSync(gitDir);
+  return existsSync(join(dir, '.git'));
 }
 
 /**
- * Get list of changed files using git status.
- * Returns relative paths from the repository root.
+ * Get list of changed files using git status (`-z` NUL-delimited, unquoted UTF-8).
+ * Returns relative POSIX paths from the repository root.
  */
 export async function getChangedFilesFromGit(
   repoDir: string
 ): Promise<Set<string>> {
   try {
-    // Get all changed files (staged + unstaged + untracked)
-    // execFile (no shell) prevents CWE-78 command injection via repoDir.
     const { stdout } = await execFileAsync(
-      'git', ['status', '--porcelain'],
-      { cwd: repoDir }
+      'git',
+      ['-c', 'core.quotepath=false', 'status', '--porcelain', '-z'],
+      { cwd: repoDir, maxBuffer: 16 * 1024 * 1024 }
     );
 
     const changed = new Set<string>();
-    
-    // Parse git status output
-    // Format: XY PATH
-    // X = index status, Y = work tree status
-    // ?? = untracked, M = modified, A = added, D = deleted
-    for (const line of stdout.split('\n')) {
-      if (!line.trim()) continue;
-      
-      // Extract file path (columns 4+)
-      const filePath = line.slice(3).trim();
-      
-      // Skip deleted files
-      if (line.startsWith(' D') || line.startsWith('D ')) {
-        continue;
+    const entries = stdout.split('\0');
+
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!entry || entry.length < 4) continue;
+
+      const x = entry[0];
+      const y = entry[1];
+      const filePath = entry.slice(3).replace(/\\/g, '/');
+
+      // In `-z` format, renames/copies (`R` or `C`) emit `XY new_path\0old_path\0`
+      if (x === 'R' || x === 'C') {
+        i++; // skip old_path token
       }
-      
-      // Add modified/added/untracked files
-      changed.add(filePath);
+
+      // Skip deleted files
+      if (x === 'D' || y === 'D') continue;
+
+      if (filePath) {
+        changed.add(filePath);
+      }
     }
 
     return changed;
-  } catch (err) {
-    // Git command failed, return empty set
+  } catch {
     return new Set();
   }
 }
 
 /**
- * Get list of changed files using mtime + size comparison.
- * This is the fallback when git is unavailable.
+ * Get list of changed files using batched parallel mtime + size comparison.
  */
 export async function getChangedFilesFromMtime(
   rootDir: string,
@@ -94,15 +91,29 @@ export async function getChangedFilesFromMtime(
 ): Promise<string[]> {
   const changed: string[] = [];
 
-  for (const fp of filePaths) {
-    const relative = fp.replace(rootDir + '/', '').replace(rootDir + '\\', '');
-    const fileInfo = await stat(fp);
-    const existing = existingFiles[relative];
-
-    if (!existing ||
-        existing.mtime !== fileInfo.mtimeMs ||
-        existing.size !== fileInfo.size) {
-      changed.push(fp);
+  for (let i = 0; i < filePaths.length; i += STAT_BATCH_SIZE) {
+    const batch = filePaths.slice(i, i + STAT_BATCH_SIZE);
+    const batchResults = await Promise.all(
+      batch.map(async (fp) => {
+        const rel = relative(rootDir, fp).replace(/\\/g, '/');
+        const existing = existingFiles[rel];
+        try {
+          const fileInfo = await stat(fp);
+          if (
+            !existing ||
+            existing.mtime !== fileInfo.mtimeMs ||
+            existing.size !== fileInfo.size
+          ) {
+            return fp;
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      })
+    );
+    for (const hit of batchResults) {
+      if (hit) changed.push(hit);
     }
   }
 
@@ -110,45 +121,36 @@ export async function getChangedFilesFromMtime(
 }
 
 /**
- * Detect changed files using the best available method.
- * 
- * Strategy:
- * 1. If git is available, use git status (fastest)
- * 2. Otherwise, fall back to mtime + size check
- * 
- * @param rootDir - Repository root directory
- * @param filePaths - All files to check
- * @param existingFiles - Existing file records from manifest
- * @returns List of files that need re-indexing
+ * Detect changed files using git working-tree status + manifest mtime/size verification.
  */
 export async function detectChangedFiles(
   rootDir: string,
   filePaths: string[],
   existingFiles: Record<string, { mtime: number; size: number }>
 ): Promise<string[]> {
-  // Try git first (fastest)
-  if (await isGitRepo(rootDir)) {
-    const gitChanged = await getChangedFilesFromGit(rootDir);
-    
-    if (gitChanged.size > 0) {
-      // Convert git relative paths to absolute paths
-      const absolutePaths = Array.from(gitChanged)
-        .filter(relPath => {
-          // Only include files that exist in our file list
-          const absPath = join(rootDir, relPath);
-          return filePaths.includes(absPath);
-        })
-        .map(relPath => join(rootDir, relPath));
-      
-      return absolutePaths;
-    }
-    
-    // Git returned no changes, but we should still verify with mtime
-    // in case git status missed something (e.g., file outside git)
+  const fileSet = new Set(filePaths);
+  const changedSet = new Set<string>();
+
+  const [gitRepo, mtimeChanged] = await Promise.all([
+    isGitRepo(rootDir),
+    getChangedFilesFromMtime(rootDir, filePaths, existingFiles),
+  ]);
+
+  for (const fp of mtimeChanged) {
+    changedSet.add(fp);
   }
 
-  // Fallback to mtime + size check
-  return getChangedFilesFromMtime(rootDir, filePaths, existingFiles);
+  if (gitRepo) {
+    const gitChanged = await getChangedFilesFromGit(rootDir);
+    for (const relPath of gitChanged) {
+      const absPath = join(rootDir, relPath);
+      if (fileSet.has(absPath)) {
+        changedSet.add(absPath);
+      }
+    }
+  }
+
+  return Array.from(changedSet);
 }
 
 /**

@@ -60,6 +60,7 @@ interface Manifest {
 interface ClientIndex {
   dimensions: number;
   chunks: Chunk[];
+  chunksLower: string[];
   vectors: Int8Array[];  // One Int8Array per chunk
   ready: boolean;
   batchesLoaded: number;
@@ -101,6 +102,7 @@ export async function load(
   _index = {
     dimensions: manifest.dimensions,
     chunks: [],
+    chunksLower: [],
     vectors: [],
     ready: false,
     batchesLoaded: 0,
@@ -144,14 +146,21 @@ export function search(query: string, topK: number = 10): SearchResult[] {
 
   const scores: { score: number; idx: number }[] = [];
 
-  // Phase 1: Keyword scoring
-  for (let i = 0; i < _index.chunks.length; i++) {
-    const text = _index.chunks[i].text.toLowerCase();
+  // Phase 1: Zero-allocation keyword scoring
+  for (let i = 0; i < _index.chunksLower.length; i++) {
+    const text = _index.chunksLower[i];
     let kwScore = 0;
 
     for (const term of terms) {
-      const count = text.split(term).length - 1;
-      kwScore += count / (count + 1.5); // BM25-like saturation
+      let count = 0;
+      let pos = text.indexOf(term);
+      while (pos !== -1) {
+        count++;
+        pos = text.indexOf(term, pos + term.length);
+      }
+      if (count > 0) {
+        kwScore += count / (count + 1.5); // BM25-like saturation
+      }
     }
 
     if (kwScore > 0) {
@@ -224,6 +233,7 @@ async function loadBatch(batchId: number): Promise<void> {
     fetch(`${_basePath}/batches/${prefix}.json`),
     fetch(`${_basePath}/batches/${prefix}.bin`),
   ]);
+  if (!metaRes.ok || !vecRes.ok) return;
 
   const meta: BatchMeta = await metaRes.json();
   const vecBuf = await vecRes.arrayBuffer();
@@ -238,7 +248,10 @@ async function loadBatch(batchId: number): Promise<void> {
   );
 
   // Append to index
-  _index.chunks.push(...meta.chunks);
+  for (const c of meta.chunks) {
+    _index.chunks.push(c);
+    _index.chunksLower.push(c.text.toLowerCase());
+  }
   _index.vectors.push(...vectors);
   _index.batchesLoaded = batchId + 1;
 }
@@ -262,6 +275,7 @@ async function loadLegacy(basePath: string): Promise<void> {
   _index = {
     dimensions: meta.dimensions,
     chunks: meta.chunks,
+    chunksLower: meta.chunks.map((c: Chunk) => c.text.toLowerCase()),
     vectors,
     ready: true,
     batchesLoaded: 1,
@@ -285,7 +299,11 @@ function decompressVectors(
     const vectors: Int8Array[] = [];
     for (let i = 0; i < vectorCount; i++) {
       const start = i * dimensions;
-      vectors.push(new Int8Array(buffer.buffer, buffer.byteOffset + start, dimensions));
+      vectors.push(
+        start + dimensions <= buffer.byteLength
+          ? new Int8Array(buffer.buffer, buffer.byteOffset + start, dimensions)
+          : new Int8Array(dimensions)
+      );
     }
     return vectors;
   }

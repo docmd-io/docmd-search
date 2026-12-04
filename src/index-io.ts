@@ -31,7 +31,7 @@
  *   - Automatic compression based on total chunk count
  */
 
-import { writeFile, readFile, mkdir, readdir } from 'node:fs/promises';
+import { writeFile, readFile, mkdir, rename } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Chunk, SearchIndex } from './types.js';
@@ -119,26 +119,24 @@ export function getCompressionType(totalChunks: number): CompressionType {
  * Maps each value to -1, 0, or +1 and packs 4 values per byte.
  */
 function ternaryCompress(vectors: Int8Array[], dimensions: number): Buffer {
-  const results: Buffer[] = [];
+  const bytesPerVector = Math.ceil(dimensions / 4);
+  const packed = Buffer.alloc(vectors.length * bytesPerVector);
 
-  for (const vec of vectors) {
-    // Each value becomes 2 bits: 00 = -1, 01 = 0, 10 = +1
-    const bytesNeeded = Math.ceil(dimensions / 4);
-    const packed = Buffer.alloc(bytesNeeded);
+  for (let v = 0; v < vectors.length; v++) {
+    const vec = vectors[v];
+    const baseOffset = v * bytesPerVector;
 
     for (let i = 0; i < dimensions; i++) {
       const val = vec[i];
-      // Map Int8 to ternary: < -42 → -1, > 42 → +1, else → 0
+      // Map Int8 to ternary: < -42 → -1 (00), > 42 → +1 (10), else → 0 (01)
       const ternary = val < -42 ? 0 : val > 42 ? 2 : 1;
-      const byteIdx = Math.floor(i / 4);
-      const bitOffset = (i % 4) * 2;
+      const byteIdx = baseOffset + (i >> 2);
+      const bitOffset = (i & 3) << 1;
       packed[byteIdx] |= ternary << bitOffset;
     }
-
-    results.push(packed);
   }
 
-  return Buffer.concat(results);
+  return packed;
 }
 
 /**
@@ -203,7 +201,11 @@ export function decompressVectors(
     const vectors: Int8Array[] = [];
     for (let i = 0; i < vectorCount; i++) {
       const start = i * dimensions;
-      vectors.push(new Int8Array(buffer.buffer, buffer.byteOffset + start, dimensions));
+      if (start + dimensions > buffer.byteLength) {
+        vectors.push(new Int8Array(dimensions));
+      } else {
+        vectors.push(new Int8Array(buffer.buffer, buffer.byteOffset + start, dimensions));
+      }
     }
     return vectors;
   }
@@ -294,7 +296,10 @@ export async function loadManifest(dir: string): Promise<IndexManifest | null> {
  */
 export async function saveManifest(dir: string, manifest: IndexManifest): Promise<void> {
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, MANIFEST_FILE), JSON.stringify(manifest, null, 2), 'utf-8');
+  const target = join(dir, MANIFEST_FILE);
+  const tmp = `${target}.tmp.${process.pid}.${Date.now()}`;
+  await writeFile(tmp, JSON.stringify(manifest, null, 2), 'utf-8');
+  await rename(tmp, target);
 }
 
 /**
@@ -413,11 +418,12 @@ export async function loadAllBatches(dir: string): Promise<SearchIndex> {
     throw new Error(`No index manifest found in ${dir}`);
   }
 
+  const batchPromises = Array.from({ length: manifest.batchCount }, (_, i) => loadBatch(dir, i));
+  const loadedBatches = await Promise.all(batchPromises);
+
   const allChunks: Chunk[] = [];
   const allVectors: Int8Array[] = [];
-
-  for (let i = 0; i < manifest.batchCount; i++) {
-    const { chunks, vectors } = await loadBatch(dir, i);
+  for (const { chunks, vectors } of loadedBatches) {
     allChunks.push(...chunks);
     allVectors.push(...vectors);
   }
