@@ -62,6 +62,7 @@ export type EngineId = 'rust' | 'python' | 'js' | 'builtin';
 let _engine: Engine | null = null;
 let _engineId: EngineId = 'builtin';
 let _preference: EngineId | null = null;
+const _engineCache = new Map<EngineId, Engine | null>();
 
 async function tryImportEngine(pkgName: string): Promise<any> {
   try {
@@ -77,10 +78,46 @@ async function tryImportEngine(pkgName: string): Promise<any> {
   }
 }
 
+async function loadCandidateEngine(candidate: EngineId): Promise<Engine | null> {
+  if (_engineCache.has(candidate)) {
+    return _engineCache.get(candidate) ?? null;
+  }
+
+  let loaded: Engine | null = null;
+  if (candidate === 'rust') {
+    try {
+      const rustMod = await tryImportEngine('@docmd/engine-rust');
+      if (rustMod && typeof rustMod.isRustEngineAvailable === 'function' && rustMod.isRustEngineAvailable()) {
+        loaded = rustMod.createRustEngine() as Engine;
+      }
+    } catch { /* unavailable */ }
+  } else if (candidate === 'python') {
+    try {
+      const pyMod = await tryImportEngine('@docmd/engine-python');
+      if (pyMod && typeof pyMod.isPythonEngineAvailable === 'function' && pyMod.isPythonEngineAvailable()) {
+        loaded = pyMod.createPythonEngine() as Engine;
+      }
+    } catch { /* unavailable */ }
+  } else if (candidate === 'js') {
+    try {
+      const jsMod = await tryImportEngine('@docmd/engine-js');
+      if (jsMod && typeof jsMod.createJsEngine === 'function') {
+        loaded = jsMod.createJsEngine() as Engine;
+      }
+    } catch { /* unavailable */ }
+  } else if (candidate === 'builtin') {
+    loaded = createBuiltinEngine();
+  }
+
+  _engineCache.set(candidate, loaded);
+  return loaded;
+}
+
 /**
  * Set an explicit engine preference (e.g., 'python', 'rust', 'js').
  */
 export function setEnginePreference(pref: EngineId | null): void {
+  if (_preference === pref) return;
   _preference = pref;
   _engine = null;
 }
@@ -90,7 +127,7 @@ export function setEnginePreference(pref: EngineId | null): void {
  * Result is cached — the engine is resolved once and reused.
  */
 export async function getEngine(preferredId?: EngineId): Promise<{ engine: Engine; id: EngineId }> {
-  if (preferredId) {
+  if (preferredId && preferredId !== _preference) {
     _preference = preferredId;
     _engine = null;
   }
@@ -101,53 +138,24 @@ export async function getEngine(preferredId?: EngineId): Promise<{ engine: Engin
     : ['rust', 'python', 'js'];
 
   for (const candidate of attempts) {
-    if (candidate === 'rust') {
-      try {
-        const rustMod = await tryImportEngine('@docmd/engine-rust');
-        if (rustMod && typeof rustMod.isRustEngineAvailable === 'function' && rustMod.isRustEngineAvailable()) {
-          _engine = rustMod.createRustEngine() as Engine;
-          _engineId = 'rust';
-          return { engine: _engine, id: _engineId };
-        }
-      } catch {
-        // Not installed or binary missing — try next
-      }
-    } else if (candidate === 'python') {
-      try {
-        const pyMod = await tryImportEngine('@docmd/engine-python');
-        if (pyMod && typeof pyMod.isPythonEngineAvailable === 'function' && pyMod.isPythonEngineAvailable()) {
-          _engine = pyMod.createPythonEngine() as Engine;
-          _engineId = 'python';
-          return { engine: _engine, id: _engineId };
-        }
-      } catch {
-        // Not installed or Python 3 missing — try next
-      }
-    } else if (candidate === 'js') {
-      try {
-        const jsMod = await tryImportEngine('@docmd/engine-js');
-        if (jsMod && typeof jsMod.createJsEngine === 'function') {
-          _engine = jsMod.createJsEngine() as Engine;
-          _engineId = 'js';
-          return { engine: _engine, id: _engineId };
-        }
-      } catch {
-        // Try built-in fallback
-      }
+    const loaded = await loadCandidateEngine(candidate);
+    if (loaded) {
+      _engine = loaded;
+      _engineId = candidate;
+      return { engine: _engine, id: _engineId };
     }
   }
 
   // Final fallback: Built-in inline fallback
-  _engine = createBuiltinEngine();
+  _engine = (await loadCandidateEngine('builtin'))!;
   _engineId = 'builtin';
   return { engine: _engine, id: _engineId };
 }
 
 /**
- * Run a task using the best available engine.
- * If the primary engine fails on a search:* task, falls through to the next
- * engine in the chain (rust → python → js → builtin).
- * Throws if the task fails and `throwOnError` is true (default false).
+ * Run a task using the best available engine that supports it.
+ * Checks `engine.supports(type)` before invoking so unsupported tasks skip
+ * straight to the cached fallback chain (rust → python → js → builtin).
  */
 export async function runTask<T = any>(
   type: string,
@@ -155,11 +163,19 @@ export async function runTask<T = any>(
   throwOnError = false
 ): Promise<T | null> {
   const { engine } = await getEngine();
-  const result = await engine.run<T>({ type, payload });
 
+  // Capability check first — avoid paying an IPC/N-API round-trip for unsupported tasks
+  if (typeof engine.supports === 'function' && !engine.supports(type)) {
+    const fallbackResult = await runTaskWithFallback<T>(type, payload);
+    if (fallbackResult !== undefined) return fallbackResult;
+    if (throwOnError) throw new Error(`No engine supports task '${type}'`);
+    return null;
+  }
+
+  const result = await engine.run<T>({ type, payload });
   if (result.success) return result.data ?? null;
 
-  // If primary engine failed on a search:* task, try fallback chain
+  // If primary engine failed on a search:* task, try cached fallback chain
   if (type.startsWith('search:')) {
     const fallbackResult = await runTaskWithFallback<T>(type, payload);
     if (fallbackResult !== undefined) return fallbackResult;
@@ -170,45 +186,29 @@ export async function runTask<T = any>(
 }
 
 /**
- * Try Python, JS engine, then built-in fallback for search tasks.
+ * Try cached fallback engines in order for search tasks.
  * Returns undefined if no fallback could handle it.
  */
 async function runTaskWithFallback<T>(type: string, payload: any): Promise<T | null | undefined> {
-  // If primary is rust, try python then JS engine
-  if (_engineId === 'rust') {
-    try {
-      const pyMod = await tryImportEngine('@docmd/engine-python');
-      if (pyMod?.isPythonEngineAvailable?.()) {
-        const pyEngine = pyMod.createPythonEngine() as Engine;
-        const pyResult = await pyEngine.run<T>({ type, payload });
-        if (pyResult.success) return pyResult.data ?? null;
-      }
-    } catch { /* fall through */ }
+  const order: EngineId[] =
+    _engineId === 'rust'
+      ? ['python', 'js', 'builtin']
+      : _engineId === 'python'
+        ? ['js', 'builtin']
+        : _engineId === 'js'
+          ? ['builtin']
+          : [];
 
+  for (const candidateId of order) {
+    const candidate = await loadCandidateEngine(candidateId);
+    if (!candidate) continue;
+    if (typeof candidate.supports === 'function' && !candidate.supports(type)) continue;
     try {
-      const jsMod = await tryImportEngine('@docmd/engine-js');
-      if (jsMod?.createJsEngine) {
-        const jsEngine = jsMod.createJsEngine() as Engine;
-        const jsResult = await jsEngine.run<T>({ type, payload });
-        if (jsResult.success) return jsResult.data ?? null;
-      }
-    } catch { /* fall through to built-in */ }
-  } else if (_engineId === 'python') {
-    try {
-      const jsMod = await tryImportEngine('@docmd/engine-js');
-      if (jsMod?.createJsEngine) {
-        const jsEngine = jsMod.createJsEngine() as Engine;
-        const jsResult = await jsEngine.run<T>({ type, payload });
-        if (jsResult.success) return jsResult.data ?? null;
-      }
-    } catch { /* fall through to built-in */ }
-  }
-
-  // Final fallback: built-in engine (always has search:* tasks)
-  if (_engineId !== 'builtin') {
-    const builtin = createBuiltinEngine();
-    const builtinResult = await builtin.run<T>({ type, payload });
-    if (builtinResult.success) return builtinResult.data ?? null;
+      const res = await candidate.run<T>({ type, payload });
+      if (res.success) return res.data ?? null;
+    } catch {
+      // try next fallback
+    }
   }
 
   return undefined;
@@ -233,7 +233,7 @@ function createBuiltinEngine(): Engine {
     name: 'builtin',
 
     supports(taskType: string): boolean {
-      return ['search:chunk', 'search:quantize', 'search:cosine'].includes(taskType);
+      return ['search:chunk', 'search:chunkBatch', 'search:quantize', 'search:cosine'].includes(taskType);
     },
 
     async run<T>(task: EngineTask): Promise<EngineResult<T>> {
@@ -245,6 +245,17 @@ function createBuiltinEngine(): Engine {
           case 'search:chunk':
             data = builtinChunk(task.payload);
             break;
+          case 'search:chunkBatch': {
+            const docs = (task.payload?.documents as Array<{ text: string; file: string }>) || [];
+            const chunkSize = task.payload?.chunkSize ?? 256;
+            const chunkOverlap = task.payload?.chunkOverlap ?? 32;
+            const out: ChunkResult[] = [];
+            for (const doc of docs) {
+              out.push(...builtinChunk({ text: doc.text, file: doc.file, chunkSize, chunkOverlap }));
+            }
+            data = out;
+            break;
+          }
           case 'search:quantize':
             data = builtinQuantize(task.payload);
             break;

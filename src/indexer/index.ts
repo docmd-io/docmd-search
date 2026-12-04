@@ -45,6 +45,7 @@ import {
 import type { IndexManifest, FileRecord } from '../index-io.js';
 import { detectChangedFiles, getDetectionMethod } from '../git-aware.js';
 import { getCachedModel } from '../model-cache.js';
+import { setEnginePreference, type EngineId } from '../engine.js';
 
 /* ── Progress Reporting ────────────────────────────────────── */
 
@@ -79,6 +80,8 @@ export interface IndexDirectoryOptions extends IndexOptions {
   config?: Partial<SearchConfig>;
   /** Keep model loaded in memory after indexing (useful for watch/dev mode). */
   keepModelLoaded?: boolean;
+  /** Preferred acceleration engine ('rust' | 'python' | 'js' | 'builtin'). */
+  engine?: EngineId;
 }
 
 /* ── Batch Size ────────────────────────────────────────────── */
@@ -108,7 +111,12 @@ export async function indexDirectory(
     outDir: outDirName,
     model: modelOverride,
     config: configOverride,
+    engine: enginePref,
   } = options;
+
+  if (enginePref) {
+    setEnginePreference(enginePref);
+  }
 
   // Resolve full config
   const config = await resolveConfig(rootDir, {

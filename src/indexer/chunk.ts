@@ -24,25 +24,46 @@ export async function chunkDocuments(
   chunkSize: number,
   chunkOverlap: number
 ): Promise<Chunk[]> {
+  if (files.length === 0) return [];
+
   const chunks: Chunk[] = [];
+  const READ_BATCH_SIZE = 64;
 
-  for (const file of files) {
-    const content = await readFile(file, 'utf-8');
-    const rel = relative(rootDir, file);
+  for (let i = 0; i < files.length; i += READ_BATCH_SIZE) {
+    const slice = files.slice(i, i + READ_BATCH_SIZE);
+    const documents = await Promise.all(
+      slice.map(async (file) => ({
+        file: relative(rootDir, file),
+        text: await readFile(file, 'utf-8'),
+      }))
+    );
 
-    // Try engine-accelerated chunking first
-    const engineChunks = await runTask<Chunk[]>('search:chunk', {
-      text: content,
-      file: rel,
+    // Try single-call batch chunking across the active engine first
+    const batchChunks = await runTask<Chunk[]>('search:chunkBatch', {
+      documents,
       chunkSize,
       chunkOverlap,
     });
 
-    if (engineChunks && engineChunks.length > 0) {
-      chunks.push(...engineChunks);
-    } else {
-      // Inline fallback (mirrors the engine implementation)
-      chunks.push(...chunkText(content, rel, chunkSize, chunkOverlap));
+    if (batchChunks && batchChunks.length > 0) {
+      chunks.push(...batchChunks);
+      continue;
+    }
+
+    // Fallback to per-document engine chunking or inline JS
+    for (const doc of documents) {
+      const engineChunks = await runTask<Chunk[]>('search:chunk', {
+        text: doc.text,
+        file: doc.file,
+        chunkSize,
+        chunkOverlap,
+      });
+
+      if (engineChunks && engineChunks.length > 0) {
+        chunks.push(...engineChunks);
+      } else {
+        chunks.push(...chunkText(doc.text, doc.file, chunkSize, chunkOverlap));
+      }
     }
   }
 
