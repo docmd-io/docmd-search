@@ -119,6 +119,11 @@ try {
     assert(fs.existsSync(path.join(CWD, 'dist/client/index.js')), 'dist/client/index.js missing');
   });
 
+  check('Type declarations emitted', () => {
+    assert(fs.existsSync(path.join(CWD, 'dist/index.d.ts')), 'dist/index.d.ts missing');
+    assert(fs.existsSync(path.join(CWD, 'dist/client/index.d.ts')), 'dist/client/index.d.ts missing');
+  });
+
   // Check CLI has shebang
   check('CLI has shebang', () => {
     const cli = fs.readFileSync(path.join(CWD, 'dist/bin/docmd-search.js'), 'utf-8');

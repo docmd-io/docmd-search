@@ -1,4 +1,9 @@
 import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /**
  * --------------------------------------------------------------------
@@ -68,5 +73,12 @@ await build({
   sourcemap: true,
   minify: true,
 });
+
+// Emit TypeScript declaration files (.d.ts) for consumers (docmd-search & docmd-search/client)
+if (!process.argv.includes('--watch')) {
+  const isWin = process.platform === 'win32';
+  const tscBin = path.join(__dirname, 'node_modules', '.bin', isWin ? 'tsc.cmd' : 'tsc');
+  execFileSync(tscBin, ['--emitDeclarationOnly'], { cwd: __dirname, stdio: 'inherit', shell: isWin });
+}
 
 console.log('✓ Build complete');
