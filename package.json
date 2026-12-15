@@ -44,19 +44,19 @@
   },
   "devDependencies": {
     "@huggingface/transformers": "^4.2.0",
-    "@types/node": "^26.5.1",
+    "@types/node": "^26.6.12",
     "adm-zip": ">=0.6.1",
     "esbuild": "^0.28.2",
-    "onnxruntime-node": "^1.29.0",
-    "protobufjs": "^8.8.0",
-    "sharp": "^0.35.5",
+    "onnxruntime-node": "^1.31.1",
+    "protobufjs": "^8.8.1",
+    "sharp": "^0.35.6",
     "typescript": "^7.0.2"
   },
   "overrides": {
-    "onnxruntime-node": "^1.29.0",
-    "protobufjs": "^8.8.0",
+    "onnxruntime-node": "^1.31.1",
+    "protobufjs": "^8.8.1",
     "adm-zip": ">=0.6.1",
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.6"
   },
   "peerDependencies": {
     "@docmd/engine-js": ">=0.8.10",
@@ -96,9 +96,9 @@
   },
   "allowScripts": {
     "esbuild@0.28.2": true,
-    "onnxruntime-node@1.29.0": true,
-    "protobufjs@8.8.0": true,
-    "sharp@0.35.5": true
+    "onnxruntime-node@1.31.1": true,
+    "protobufjs@8.8.1": true,
+    "sharp@0.35.6": true
   },
   "keywords": [
     "search",
