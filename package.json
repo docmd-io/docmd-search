@@ -122,6 +122,6 @@
   "bugs": {
     "url": "https://github.com/docmd-io/docmd-search/issues"
   },
-  "homepage": "https://docmd.io/search",
+  "homepage": "https://docs.docmd.io/search/",
   "license": "MIT"
 }
