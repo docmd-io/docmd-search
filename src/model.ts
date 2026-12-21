@@ -251,12 +251,35 @@ export function createModelManager(
           }
         };
 
-        // Use q8 (Int8 quantized) model — 4x smaller, 2-3x faster, minimal quality loss.
-        // Falls back automatically to fp32 if quantized weights are unavailable.
-        pipeline = await createPipeline('feature-extraction', profile.id, {
-          progress_callback: progressCallback,
-          dtype: 'q8',
-        });
+        // Check if model weights are already cached on disk (local or CI actions/cache).
+        // Trying `local_files_only: true` first avoids redundant Hugging Face HEAD/ETag
+        // requests on warm caches and enables 100% offline/air-gapped builds.
+        const { existsSync } = await import('node:fs');
+        const cachedModelDir = join(env.cacheDir, ...profile.id.split('/'));
+        const hasLocalCache =
+          existsSync(join(cachedModelDir, 'config.json')) &&
+          existsSync(join(cachedModelDir, 'onnx'));
+
+        if (hasLocalCache) {
+          try {
+            pipeline = await createPipeline('feature-extraction', profile.id, {
+              dtype: 'q8',
+              local_files_only: true,
+            });
+          } catch {
+            // Partial or mismatched cache — fall back seamlessly to remote download
+            pipeline = null;
+          }
+        }
+
+        if (!pipeline) {
+          // Use q8 (Int8 quantized) model — 4x smaller, 2-3x faster, minimal quality loss.
+          // Falls back automatically to fp32 if quantized weights are unavailable.
+          pipeline = await createPipeline('feature-extraction', profile.id, {
+            progress_callback: progressCallback,
+            dtype: 'q8',
+          });
+        }
 
         loaded = true;
         notify('ready', `Model ready: ${profile.name}${gpu.hasGPU ? ` (${gpu.name})` : ''}`);

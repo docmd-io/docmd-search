@@ -38,9 +38,28 @@ async function init() {
       const { join } = await import('path');
       env.cacheDir = join(homedir(), '.docmd-search', 'models');
 
-      pipeline = await createPipeline('feature-extraction', modelId, {
-        dtype: 'q8',
-      });
+      const { existsSync } = await import('node:fs');
+      const cachedModelDir = join(env.cacheDir, ...String(modelId).split('/'));
+      const hasLocalCache =
+        existsSync(join(cachedModelDir, 'config.json')) &&
+        existsSync(join(cachedModelDir, 'onnx'));
+
+      if (hasLocalCache) {
+        try {
+          pipeline = await createPipeline('feature-extraction', modelId, {
+            dtype: 'q8',
+            local_files_only: true,
+          });
+        } catch {
+          pipeline = null;
+        }
+      }
+
+      if (!pipeline) {
+        pipeline = await createPipeline('feature-extraction', modelId, {
+          dtype: 'q8',
+        });
+      }
 
       // Dimensions will be auto-detected on first embed call
       dimensions = 384; // sensible default, corrected after first inference
