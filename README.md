@@ -40,15 +40,28 @@ npx docmd-search ./docs
 # Index a folder and launch interactive terminal search
 npx docmd-search ./docs
 
-# Index and open the local web search preview
-npx docmd-search ./docs --ui
+# Index using the built-in multilingual model (200+ languages + code)
+npx docmd-search ./docs --model onnx-community/granite-embedding-97m-multilingual-r2-ONNX
+
+# Bring your own Hugging Face ONNX embedding model for a specific language
+npx docmd-search ./docs --model Xenova/bge-small-zh-v1.5
 ```
+
+## Built-in Models & Custom Models (BYOM)
+
+| Option | Model ID | Size (`q8`) | Best For |
+| :--- | :--- | :--- | :--- |
+| **English (Default)** | `Snowflake/snowflake-arctic-embed-xs` | `~22 MB` | Fast English technical documentation |
+| **Multilingual + Code** | `onnx-community/granite-embedding-97m-multilingual-r2-ONNX` | `~93 MB` | Multilingual docs (200+ langs, 52 enhanced + code, 32k context) |
+| **Bring Your Own** | Any Hugging Face ONNX repo ID or local path | Custom | Regional / domain-specific models (`--model` or `plugins.search.model`) |
+
+Older models (`Xenova/all-MiniLM-L6-v2`, `Xenova/paraphrase-multilingual-MiniLM-L12-v2`, `Xenova/multilingual-e5-small`, `Xenova/paraphrase-multilingual-mpnet-base-v2`) remain fully supported for backwards compatibility.
 
 ## Capabilities
 
 * **Offline by default:** Compiles local BM25 and Int8 quantised vector indexes with no cloud crawlers, API keys, or query telemetry.
-* **Lightweight browser client:** Runs hybrid semantic and keyword ranking in the browser with sub-millisecond queries.
-* **Multilingual models:** Supports local embedding models via `@huggingface/transformers` and `onnxruntime-node`.
+* **Lightweight browser client:** Runs hybrid semantic and keyword ranking in the browser with sub-millisecond queries and zero client-side ML weights.
+* **Curated & bring-your-own models:** Ships two compact `q8` ONNX defaults (English + Multilingual) and auto-detects dimensions for any custom Hugging Face ONNX model.
 * **CLI and programmatic API:** Works standalone on any static site or Markdown directory, as well as inside build pipelines.
 
 **[Read the full docmd-search documentation →](https://docs.docmd.io/search/)**

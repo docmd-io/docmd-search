@@ -207,24 +207,33 @@ try {
   // Import config module dynamically
   const configMod = await import(path.join(CWD, 'dist/index.js'));
 
-  check('AVAILABLE_MODELS has entries', () => {
-    assert(configMod.AVAILABLE_MODELS.length >= 4, `Only ${configMod.AVAILABLE_MODELS.length} models`);
+  check('AVAILABLE_MODELS has curated English + Multilingual models', () => {
+    assert(configMod.AVAILABLE_MODELS.length === 2, `Expected 2 curated models, got ${configMod.AVAILABLE_MODELS.length}`);
   });
 
-  check('Default model is recommended', () => {
+  check('Default model is recommended (Arctic Embed XS)', () => {
     const def = configMod.getDefaultModel();
     assert(def.recommended === true, 'Default model not recommended');
+    assert(def.id === 'Snowflake/snowflake-arctic-embed-xs', `Unexpected default model: ${def.id}`);
     assert(def.dimensions === 384, `Default dimensions wrong: ${def.dimensions}`);
+    assert(def.pooling === 'cls', `Default pooling wrong: ${def.pooling}`);
   });
 
-  check('getModelProfile returns correct model', () => {
+  check('getModelProfile preserves legacy models for backwards compatibility', () => {
     const p = configMod.getModelProfile('Xenova/all-MiniLM-L6-v2');
     assert(p.id === 'Xenova/all-MiniLM-L6-v2', 'Wrong model returned');
     assert(p.dimensions === 384, 'Wrong dimensions');
+    assert(p.pooling === 'mean', 'Legacy MiniLM should keep mean pooling');
   });
 
-  check('getModelProfile falls back on unknown ID', () => {
-    const p = configMod.getModelProfile('nonexistent/model');
+  check('getModelProfile supports Bring-Your-Own-Model (BYOM) custom IDs', () => {
+    const custom = configMod.getModelProfile('Xenova/bge-small-zh-v1.5');
+    assert(custom.id === 'Xenova/bge-small-zh-v1.5', 'Custom model ID was not preserved');
+    assert(custom.custom === true, 'Custom flag not set');
+  });
+
+  check('getModelProfile falls back to recommended on empty/invalid ID', () => {
+    const p = configMod.getModelProfile('not a valid id');
     assert(p.recommended === true, 'Did not fall back to recommended model');
   });
 

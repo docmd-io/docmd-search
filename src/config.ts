@@ -32,71 +32,132 @@ export interface ModelProfile {
   id: string;
   /** Human-readable name. */
   name: string;
-  /** Output vector dimensionality. */
+  /** Output vector dimensionality (auto-detected at runtime for custom models). */
   dimensions: number;
+  /** Pooling mode expected by the model architecture ('mean' or 'cls'). */
+  pooling?: 'mean' | 'cls';
   /** Short description for the TUI wizard. */
   description: string;
   /** Approximate download size. */
   size: string;
   /** Whether this is the recommended default. */
   recommended: boolean;
+  /** True when resolved dynamically for a user-supplied custom model ID. */
+  custom?: boolean;
 }
 
 /**
- * Available embedding models.
+ * Curated built-in embedding models.
  *
- * All models are loaded in Int8-quantized form (dtype: 'q8') which is
- * 4× smaller and 2-3× faster than fp32 with minimal quality loss.
- * The sizes shown are for the quantized ONNX weights.
- *
- * Language support:
- *  - "multilingual" models handle 50-100+ languages (Chinese, German, etc.)
- *  - "English" models are faster but degrade on non-English content
+ * All models are loaded in Int8-quantised form (dtype: 'q8') which is
+ * 4x smaller and 2-3x faster than fp32 with minimal quality loss.
+ * Users can also bring any custom Hugging Face ONNX embedding model via
+ * `--model <org/model>` or `plugins.search.model`.
  */
 export const AVAILABLE_MODELS: ModelProfile[] = [
   {
-    // ~23 MB quantized. English-only but very fast — good for EN-only docs.
-    id: 'Xenova/all-MiniLM-L6-v2',
-    name: 'MiniLM L6 v2 (English)',
+    // ~22 MB quantized (q8). Snowflake Arctic Embed XS (CLS pooling).
+    id: 'Snowflake/snowflake-arctic-embed-xs',
+    name: 'Arctic Embed XS (English)',
     dimensions: 384,
-    description: 'Fastest. English-only. Best for single-language EN docs.',
-    size: '~23 MB',
+    pooling: 'cls',
+    description: 'Fastest (~22 MB). English technical retrieval. Best default for EN docs.',
+    size: '~22 MB',
     recommended: true,
   },
   {
-    // ~118 MB quantized. 50+ languages, same 384-dim output as MiniLM.
-    // Best all-round choice for multilingual docs.
+    // ~93 MB quantized (q8). IBM Granite 97M Multilingual R2 (CLS pooling, 32k context).
+    id: 'onnx-community/granite-embedding-97m-multilingual-r2-ONNX',
+    name: 'Granite 97M Multilingual R2',
+    dimensions: 384,
+    pooling: 'cls',
+    description: 'Multilingual (200+ langs, 52 enhanced + code, 32k ctx). Best for i18n docs.',
+    size: '~93 MB',
+    recommended: false,
+  },
+];
+
+/**
+ * Legacy model profiles preserved for backwards compatibility with existing
+ * docmd.config.json files and older indexes.
+ */
+export const LEGACY_MODEL_PROFILES: ModelProfile[] = [
+  {
+    id: 'Xenova/all-MiniLM-L6-v2',
+    name: 'MiniLM L6 v2 (English, Legacy)',
+    dimensions: 384,
+    pooling: 'mean',
+    description: 'Legacy English model (~22 MB). Still supported for existing configs.',
+    size: '~22 MB',
+    recommended: false,
+  },
+  {
     id: 'Xenova/paraphrase-multilingual-MiniLM-L12-v2',
-    name: 'Multilingual MiniLM L12 v2',
+    name: 'Multilingual MiniLM L12 v2 (Legacy)',
     dimensions: 384,
-    description: 'Multilingual (50+ langs incl. Chinese, German). Recommended for i18n docs.',
+    pooling: 'mean',
+    description: 'Legacy multilingual model (50+ langs, ~118 MB).',
     size: '~118 MB',
     recommended: false,
   },
   {
-    // ~118 MB quantized. 100+ languages via mE5 architecture.
     id: 'Xenova/multilingual-e5-small',
-    name: 'Multilingual E5 Small',
+    name: 'Multilingual E5 Small (Legacy)',
     dimensions: 384,
-    description: 'Multilingual (100+ langs). Good retrieval quality.',
-    size: '~118 MB',
+    pooling: 'mean',
+    description: 'Legacy multilingual model (100+ langs, ~113 MB).',
+    size: '~113 MB',
     recommended: false,
   },
   {
-    // ~270 MB quantized. Highest quality multilingual option.
     id: 'Xenova/paraphrase-multilingual-mpnet-base-v2',
-    name: 'Multilingual MPNet Base v2',
+    name: 'Multilingual MPNet Base v2 (Legacy)',
     dimensions: 768,
-    description: 'Best multilingual quality (50+ langs). Larger and slower.',
+    pooling: 'mean',
+    description: 'Legacy multilingual model (50+ langs, 768d, ~270 MB).',
     size: '~270 MB',
     recommended: false,
   },
 ];
 
-/** Get a model profile by its ID. Returns the default if not found. */
+function isValidCustomModelId(modelId: string): boolean {
+  const s = modelId.trim();
+  if (!s || /\s/.test(s)) return false;
+  // Standard Hugging Face repo id ("org/model-name") or local directory path
+  return /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(s) || s.startsWith('./') || s.startsWith('../') || s.startsWith('/');
+}
+
+/**
+ * Resolve a model profile by ID.
+ *  1. Matches curated `AVAILABLE_MODELS`
+ *  2. Matches `LEGACY_MODEL_PROFILES` (100% backwards-compatible)
+ *  3. Accepts any valid custom Hugging Face ONNX model ID or local path (BYOM)
+ *  4. Falls back to the default recommended model only for empty/invalid input
+ */
 export function getModelProfile(modelId: string): ModelProfile {
-  return AVAILABLE_MODELS.find(m => m.id === modelId)
-    ?? AVAILABLE_MODELS.find(m => m.recommended)!;
+  if (typeof modelId !== 'string' || !modelId.trim()) {
+    return getDefaultModel();
+  }
+  const trimmed = modelId.trim();
+  const known =
+    AVAILABLE_MODELS.find(m => m.id === trimmed) ??
+    LEGACY_MODEL_PROFILES.find(m => m.id === trimmed);
+  if (known) return known;
+
+  if (isValidCustomModelId(trimmed)) {
+    return {
+      id: trimmed,
+      name: trimmed,
+      dimensions: 384,
+      pooling: 'mean',
+      description: 'Custom Hugging Face ONNX / local embedding model (BYOM).',
+      size: 'custom',
+      recommended: false,
+      custom: true,
+    };
+  }
+
+  return getDefaultModel();
 }
 
 /** Get the default (recommended) model profile. */

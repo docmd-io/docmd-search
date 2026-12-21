@@ -299,17 +299,23 @@ export function createModelManager(
           t.length > MAX_CHARS_PER_TEXT ? t.slice(0, MAX_CHARS_PER_TEXT) : t
         );
 
-        // Run inference
+        // Run inference with the model's expected pooling strategy
         const output = await pipeline(truncated, {
-          pooling: 'mean',
+          pooling: profile.pooling ?? 'mean',
           normalize: true,
         });
 
+        // Auto-detect actual output dimensions (essential for custom BYOM models)
+        const actualDims = (output.dims?.[output.dims.length - 1] as number) || profile.dimensions;
+        if (actualDims !== profile.dimensions) {
+          profile.dimensions = actualDims;
+        }
+
         // Extract Float32Arrays from the output tensor
         for (let j = 0; j < batch.length; j++) {
-          const embedding = new Float32Array(profile.dimensions);
-          for (let k = 0; k < profile.dimensions; k++) {
-            embedding[k] = output.data[j * profile.dimensions + k];
+          const embedding = new Float32Array(actualDims);
+          for (let k = 0; k < actualDims; k++) {
+            embedding[k] = output.data[j * actualDims + k];
           }
           allEmbeddings.push(embedding);
         }
@@ -326,6 +332,7 @@ export function createModelManager(
       
       return embedParallel(texts, {
         modelId: profile.id,
+        pooling: profile.pooling ?? 'mean',
         onProgress,
       });
     },

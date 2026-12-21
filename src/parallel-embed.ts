@@ -27,6 +27,7 @@ const __dirname = path.dirname(__filename);
 
 export interface ParallelEmbedOptions {
   modelId: string;
+  pooling?: 'mean' | 'cls';
   numWorkers?: number;
   onProgress?: (current: number, total: number) => void;
 }
@@ -64,6 +65,7 @@ export class ParallelEmbedder {
       const worker = new Worker(workerScript, {
         workerData: {
           modelId: this.options.modelId,
+          pooling: this.options.pooling ?? 'mean',
         },
       });
       

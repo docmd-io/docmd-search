@@ -151,9 +151,14 @@ export async function indexDirectory(
   // ── Phase 1.5: Incremental check ───────────────────────
 
   const existingManifest = await loadManifest(outDir);
+  const canReuseIncremental = Boolean(
+    config.incremental &&
+    existingManifest &&
+    existingManifest.model === modelProfile.id
+  );
   let filesToIndex = filePaths;
 
-  if (config.incremental && existingManifest) {
+  if (canReuseIncremental && existingManifest) {
     // Check if we're resuming an interrupted run
     if (existingManifest.status === 'indexing') {
       notify('crawling', 0, 0, undefined, 'Resuming interrupted indexing...');
@@ -198,7 +203,7 @@ export async function indexDirectory(
 
   // ── Phase 3: Initialize manifest ───────────────────────
 
-  const manifest: IndexManifest = existingManifest
+  const manifest: IndexManifest = (canReuseIncremental && existingManifest)
     ? { ...existingManifest, status: 'indexing' }
     : createEmptyManifest(modelProfile.id, modelProfile.dimensions);
 
@@ -250,12 +255,16 @@ export async function indexDirectory(
       `Embedding ${current}/${total} chunks`);
   });
     
+    // Auto-detect true vector dimensions from generated embeddings (supports any BYOM model)
+    const actualDims = allFloatVectors[0]?.length || modelProfile.dimensions;
+    manifest.dimensions = actualDims;
+
     // Quantize all vectors at once (Rust engine accelerates this)
     notify('embedding', chunks.length, chunks.length, undefined, 'Quantizing vectors...');
     const allInt8Vectors = await quantizeToInt8(allFloatVectors);
 
     // ── Save in batches (progressive) ──────────────────────
-    let batchId = existingManifest?.batchCount ?? 0;
+    let batchId = (canReuseIncremental && existingManifest?.batchCount) ? existingManifest.batchCount : 0;
     const totalBatches = Math.ceil(chunks.length / CHUNKS_PER_BATCH);
     const compression = getCompressionType(chunks.length);
 
@@ -266,7 +275,7 @@ export async function indexDirectory(
       notify('saving', batchId, totalBatches, undefined,
         `Saving batch ${batchId + 1}/${totalBatches}...`);
 
-      await saveBatch(outDir, batchId, batchChunks, batchVectors, modelProfile.dimensions, compression);
+      await saveBatch(outDir, batchId, batchChunks, batchVectors, actualDims, compression);
 
       allVectors.push(...batchVectors);
 
@@ -328,8 +337,8 @@ export async function indexDirectory(
   // Return the full SearchIndex
   return {
     version: 1,
-    model: modelProfile.id,
-    dimensions: modelProfile.dimensions,
+    model: manifest.model,
+    dimensions: manifest.dimensions,
     chunks,
     vectors: allVectors,
   };

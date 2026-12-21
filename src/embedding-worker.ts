@@ -63,7 +63,7 @@ async function embed(batch: string[]): Promise<number[][]> {
   }
 
   const output = await pipeline(batch, {
-    pooling: 'mean',
+    pooling: workerData.pooling || 'mean',
     normalize: true,
   });
 

@@ -196,7 +196,7 @@ export async function runSetupWizard(): Promise<ModelProfile> {
   console.log(`   ${A.dim}You can change this later with: docmd-search --settings${A.reset}`);
   console.log('');
 
-  // Display models
+  // Display models + custom BYOM option
   AVAILABLE_MODELS.forEach((model, i) => {
     const marker = model.recommended ? `${A.green}★${A.reset}` : ' ';
     const rec = model.recommended ? ` ${A.green}(recommended)${A.reset}` : '';
@@ -205,6 +205,10 @@ export async function runSetupWizard(): Promise<ModelProfile> {
     console.log(`      ${A.dim}${model.dimensions}d · ${model.size}${A.reset}`);
     console.log('');
   });
+  const customIdx = AVAILABLE_MODELS.length + 1;
+  console.log(`     ${A.bold}${customIdx}.${A.reset} Custom model (bring your own)`);
+  console.log(`      ${A.dim}Enter any Hugging Face ONNX model ID (e.g. Xenova/bge-small-zh-v1.5) or local path.${A.reset}`);
+  console.log('');
 
   // Prompt for selection
   const rl = readline.createInterface({
@@ -213,14 +217,22 @@ export async function runSetupWizard(): Promise<ModelProfile> {
   });
 
   const answer = await new Promise<string>((resolve) => {
-    rl.question(`   ${A.magenta}Pick a model${A.reset} [1-${AVAILABLE_MODELS.length}] (default: 1): `, resolve);
+    rl.question(`   ${A.magenta}Pick a model${A.reset} [1-${customIdx}] (default: 1): `, resolve);
   });
 
-  rl.close();
-
   const choice = parseInt(answer.trim(), 10);
-  const selectedIndex = (choice >= 1 && choice <= AVAILABLE_MODELS.length) ? choice - 1 : 0;
-  const selected = AVAILABLE_MODELS[selectedIndex];
+  let selected: ModelProfile;
+  if (choice === customIdx) {
+    const customId = await new Promise<string>((resolve) => {
+      rl.question(`   ${A.magenta}Hugging Face ONNX model ID or local path:${A.reset} `, resolve);
+    });
+    selected = getModelProfile(customId.trim());
+  } else {
+    const selectedIndex = (choice >= 1 && choice <= AVAILABLE_MODELS.length) ? choice - 1 : 0;
+    selected = AVAILABLE_MODELS[selectedIndex];
+  }
+
+  rl.close();
 
   console.log('');
   console.log(`   ${A.green}✓${A.reset} Selected: ${A.bold}${selected.name}${A.reset} ${A.dim}(${selected.size})${A.reset}`);
@@ -399,6 +411,10 @@ export async function runSettingsTUI(): Promise<void> {
     console.log(`      ${A.dim}${model.dimensions}d · ${model.size}${A.reset}`);
     console.log('');
   });
+  const customIdx = AVAILABLE_MODELS.length + 1;
+  console.log(`   ${currentModel.custom ? `${A.green}●${A.reset}` : `${A.dim}○${A.reset}`} ${A.bold}${customIdx}.${A.reset} Custom model (bring your own)${currentModel.custom ? ` ${A.green}(active)${A.reset}` : ''}`);
+  console.log(`      ${A.dim}Enter any Hugging Face ONNX model ID or local path.${A.reset}`);
+  console.log('');
 
   // Prompt to change
   const rl = readline.createInterface({
@@ -407,16 +423,26 @@ export async function runSettingsTUI(): Promise<void> {
   });
 
   const answer = await new Promise<string>((resolve) => {
-    rl.question(`   ${A.magenta}Switch model?${A.reset} [1-${AVAILABLE_MODELS.length}] (Enter to keep current): `, resolve);
+    rl.question(`   ${A.magenta}Switch model?${A.reset} [1-${customIdx}] (Enter to keep current): `, resolve);
   });
+
+  const choice = parseInt(answer.trim(), 10);
+  let selected: ModelProfile | null = null;
+
+  if (choice >= 1 && choice <= AVAILABLE_MODELS.length) {
+    selected = AVAILABLE_MODELS[choice - 1];
+  } else if (choice === customIdx) {
+    const customId = await new Promise<string>((resolve) => {
+      rl.question(`   ${A.magenta}Hugging Face ONNX model ID or local path:${A.reset} `, resolve);
+    });
+    if (customId.trim()) {
+      selected = getModelProfile(customId.trim());
+    }
+  }
 
   rl.close();
 
-  const choice = parseInt(answer.trim(), 10);
-
-  if (choice >= 1 && choice <= AVAILABLE_MODELS.length) {
-    const selected = AVAILABLE_MODELS[choice - 1];
-
+  if (selected) {
     if (selected.id === currentModel.id) {
       console.log(`   ${A.dim}Already using ${selected.name}${A.reset}`);
     } else {

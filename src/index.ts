@@ -46,6 +46,7 @@ export {
   getModelProfile,
   getDefaultModel,
   AVAILABLE_MODELS,
+  LEGACY_MODEL_PROFILES,
   DEFAULT_CONFIG,
   getGlobalDir,
 } from './config.js';
